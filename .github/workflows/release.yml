@@ -1,56 +1,130 @@
-name: Release MyPassword
+name: Release MyPassword (Go)
 
 on:
   push:
     tags: ["*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            rid: win-x64
-            artifact: MyPassword-windows
-          - os: macos-latest
-            rid: osx-arm64
+          - name: windows-amd64
+            os: windows-latest
+            goos: windows
+            goarch: amd64
+            cgo: "1"
+            artifact: MyPassword-windows-amd64
+          - name: linux-amd64
+            os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            cgo: "0"
+            artifact: MyPassword-linux-amd64
+          - name: macos-amd64
+            os: macos-26-intel
+            goos: darwin
+            goarch: amd64
+            cgo: "1"
+            artifact: MyPassword-macos-amd64
+          - name: macos-arm64
+            os: macos-latest
+            goos: darwin
+            goarch: arm64
+            cgo: "1"
             artifact: MyPassword-macos-arm64
-          - os: macos-26-intel
-            rid: osx-x64
-            artifact: MyPassword-macos-x64
-          - os: ubuntu-latest
-            rid: linux-x64
-            artifact: MyPassword-linux
-    runs-on: ${{ matrix.os }}
     env:
-      PUBLISH_DIR: MyPassword
+      CGO_ENABLED: ${{ matrix.cgo }}
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+
+      - uses: actions/setup-go@v5
         with:
-          dotnet-version: '10.0.x'
-      - name: Stamp version from tag
+          go-version-file: go/go.mod
+          check-latest: true
+          cache-dependency-path: go/go.sum
+
+      - name: Install MinGW-w64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+
+      - name: Put MinGW-w64 on PATH (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart("v")
-          $proj = "MyPasswordDesktop/MyPasswordDesktop.csproj"
-          (Get-Content $proj) -replace "<Version>[^<]*</Version>", "<Version>$ver</Version>" | Set-Content $proj
-          Write-Host "Stamped version: $ver"
-      - name: Publish (Native AOT, self-contained)
-        run: dotnet publish MyPasswordDesktop/MyPasswordDesktop.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o ${{ env.PUBLISH_DIR }}
-      - name: Strip debug symbols
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CC=gcc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building MyPassword $VERSION"
+
+      - name: Test
+        working-directory: go
+        run: go test ./...
+
+      - name: Build
+        working-directory: go
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [[ "$GOOS" == "windows" ]]; then
+            go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/mypassword.exe ./cmd/mypassword
+          else
+            go build -trimpath -ldflags="-s -w" -o dist/mypassword ./cmd/mypassword
+          fi
+          cp ../LICENSE dist/LICENSE
+          cp README.md dist/README.md
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        working-directory: go
         shell: pwsh
-        run: Get-ChildItem ${{ env.PUBLISH_DIR }} -Recurse -Filter *.pdb | Remove-Item -Force
-      - name: Zip publish
-        shell: pwsh
-        run: Compress-Archive -Path ${{ env.PUBLISH_DIR }} -DestinationPath ${{ matrix.artifact }}.zip
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath "$env:ARTIFACT-$env:VERSION.zip" -Force
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+
+      - name: Package (Linux/macOS)
+        if: runner.os != 'Windows'
+        working-directory: go
+        shell: bash
+        run: tar -czf "${ARTIFACT}-${VERSION}.tar.gz" -C dist .
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}.zip
+          path: |
+            go/${{ matrix.artifact }}-*.zip
+            go/${{ matrix.artifact }}-*.tar.gz
+          if-no-files-found: error
 
   release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -58,8 +132,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          path: release
           merge-multiple: true
+
       - uses: softprops/action-gh-release@v2
         with:
           name: MyPassword ${{ github.ref_name }}
-          files: "*.zip"
+          files: release/*
+          generate_release_notes: true

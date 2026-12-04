@@ -2,9 +2,7 @@
 
 Open source desktop password manager.
 
-- Website & documentation: <https://mypassword.puppylab.org>
-- Download: <https://github.com/michaelliao/mypassword/releases/latest>
-
+fork from https://github.com/michaelliao/mypassword
 ![screenshot](docs/assets/images/screenshot.png)
 
 ## Features
