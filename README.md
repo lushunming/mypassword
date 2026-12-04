@@ -2,7 +2,7 @@
 
 Open source desktop password manager.
 
-fork from https://github.com/michaelliao/mypassword
+fork from https://github.com/michaelliao/mypassword，and rebuild with pure go
 ![screenshot](docs/assets/images/screenshot.png)
 
 ## Features
