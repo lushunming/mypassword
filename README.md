@@ -15,7 +15,7 @@ fork from https://github.com/michaelliao/mypassword, rebuilt in Rust with [CPUI]
 - Manage logins, secure notes, and identities, with favorites and trash.
 - Auto-lock after inactivity to protect the in-memory encryption key.
 - Chrome extension integration via a local HTTP endpoint (`http://127.0.0.1:27432`).
-- Native packages for Windows and Linux (NSIS/MSI, .deb/AppImage), built by cargo-packager in GitHub Actions; macOS can be packaged locally. See [rust/README.md](rust/README.md#打包分发).
+- Native packages for Windows and Linux (NSIS/MSI, .deb), built by cargo-packager in GitHub Actions; macOS can be packaged locally. See [rust/README.md](rust/README.md#打包分发).
 
 ## License
 

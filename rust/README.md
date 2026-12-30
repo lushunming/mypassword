@@ -88,7 +88,7 @@ cargo packager --release -p mypassword --formats nsis,wix --out-dir dist
 
 ### GitHub Actions
 
-`.github/workflows/release.yml` 在推送 tag（如 `v0.1.0`）或手动触发时构建 Windows（NSIS + WiX）和 Linux（AlmaLinux 8 容器中的 deb + AppImage），并上传便携压缩包，tag 构建会创建 GitHub Release。macOS 目前不参与 CI 构建，可在 Mac 上使用 `./package.sh` 本地打包，签名/公证参考 CPUI 分发文档。
+`.github/workflows/release.yml` 在推送 tag（如 `v0.1.0`）或手动触发时构建 Windows（NSIS + WiX）和 Linux（AlmaLinux 8 容器中的 deb；AppImage 可在本地用 `./package.sh appimage` 构建），并上传便携压缩包，tag 构建会创建 GitHub Release。macOS 目前不参与 CI 构建，可在 Mac 上使用 `./package.sh` 本地打包，签名/公证参考 CPUI 分发文档。
 
 Windows 签名需在 `Cargo.toml` 中配置 `certificate-thumbprint` 或 `sign-command`。
 

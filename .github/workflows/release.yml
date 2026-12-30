@@ -103,7 +103,7 @@ jobs:
               cargo install cargo-packager --locked
               cargo test
               cargo packager --release -p mypassword \
-                --formats deb,appimage --out-dir dist
+                --formats deb --out-dir dist
             '
           sudo chown -R "$(id -u):$(id -g)" dist target
           echo "glibc requirement:"
