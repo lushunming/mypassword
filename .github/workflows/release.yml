@@ -163,10 +163,12 @@ jobs:
             -v "$PWD/..:/src" -w /src/rust \
             -e CARGO_TERM_COLOR=always \
             almalinux:8 bash -euxo pipefail -c '
+              dnf install -y --setopt=install_weak_deps=False epel-release
               dnf install -y --setopt=install_weak_deps=False \
-                gcc gcc-c++ make curl perl binutils file pkgconf-pkg-config \
+                gcc gcc-c++ make curl perl binutils file gzip pkgconf-pkg-config \
                 openssl-devel libX11 libX11-xcb libxcb libxkbcommon \
-                libxkbcommon-x11 libwayland-client fontconfig fuse-libs
+                libxkbcommon-x11 libwayland-client fontconfig fuse-libs \
+                squashfs-tools patchelf desktop-file-utils
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
                 | sh -s -- -y --profile minimal
               source "$HOME/.cargo/env"
