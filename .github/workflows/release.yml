@@ -1,4 +1,4 @@
-name: Release MyPassword (Rust + CPUI)
+name: Release MyPassword (Go)
 
 on:
   push:
@@ -10,124 +10,122 @@ permissions:
 
 jobs:
   build:
-    name: Package ${{ matrix.name }}
+    name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: windows-x86_64
+          - name: windows-amd64
             os: windows-latest
-            formats: nsis,wix
+            goos: windows
+            goarch: amd64
+            cgo: "1"
+            artifact: MyPassword-windows-amd64
+          - name: linux-amd64
+            os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            cgo: "0"
+            artifact: MyPassword-linux-amd64
+          # - name: macos-amd64
+            # os: macos-26-intel
+            # goos: darwin
+            # goarch: amd64
+            # cgo: "1"
+            # artifact: MyPassword-macos-amd64
+          # - name: macos-arm64
+            # os: macos-latest
+            # goos: darwin
+            # goarch: arm64
+            # cgo: "1"
+            # artifact: MyPassword-macos-arm64
+    env:
+      CGO_ENABLED: ${{ matrix.cgo }}
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
         with:
-          workspaces: rust -> target
+          go-version-file: go/go.mod
+          check-latest: true
+          cache-dependency-path: go/go.sum
 
-      - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
-
-      # cargo-packager reads the version from Cargo.toml. Stamp it on tag builds
-      # so installers, .app bundles and package names match the release tag.
-      - name: Stamp version from tag
-        if: startsWith(github.ref, 'refs/tags/')
-        working-directory: rust
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-            rm -f Cargo.toml.bak
-          fi
-          echo "Packaging version $(grep '^version' Cargo.toml | head -1)"
-
-      - name: Test
-        working-directory: rust
-        run: cargo test
-
-      # before-packaging-command in [package.metadata.packager] builds the
-      # release executable; cargo-packager then creates the platform packages.
-      - name: Package
-        working-directory: rust
-        shell: bash
-        run: |
-          mkdir -p dist
-          cargo packager --release -p mypassword \
-            --formats "${{ matrix.formats }}" --out-dir dist
-
-      - name: Portable archive (Windows)
+      - name: Install MinGW-w64 (Windows)
         if: runner.os == 'Windows'
-        working-directory: rust
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+
+      - name: Put MinGW-w64 on PATH (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path target/release/mypassword.exe, ../LICENSE, `
-            README.md, THIRD-PARTY-LICENSES.md `
-            -DestinationPath "dist/MyPassword-${{ matrix.name }}-portable.zip" -Force
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CC=gcc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MyPassword-${{ matrix.name }}
-          path: rust/dist/*
-          if-no-files-found: error
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building MyPassword $VERSION"
 
-  linux:
-    name: Package linux-x86_64
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
+      - name: Test
+        working-directory: go
+        run: go test ./...
 
-      # CPUI supports glibc 2.28 (CPUI distribution guide). Build inside
-      # AlmaLinux 8 so the deb/AppImage does not require a newer glibc.
-      - name: Package inside AlmaLinux 8 container
-        working-directory: rust
+      - name: Build
+        working-directory: go
         shell: bash
         run: |
           mkdir -p dist
-          docker run --rm \
-            -v "$PWD/..:/src" -w /src/rust \
-            -e CARGO_TERM_COLOR=always \
-            almalinux:8 bash -euxo pipefail -c '
-              dnf install -y --setopt=install_weak_deps=False epel-release
-              dnf install -y --setopt=install_weak_deps=False \
-                gcc gcc-c++ make curl perl binutils file gzip pkgconf-pkg-config \
-                openssl-devel libX11 libX11-xcb libxcb libxkbcommon \
-                libxkbcommon-x11 libwayland-client fontconfig fuse-libs \
-                squashfs-tools patchelf desktop-file-utils
-              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-                | sh -s -- -y --profile minimal
-              source "$HOME/.cargo/env"
-              cargo install cargo-packager --locked
-              cargo test
-              cargo packager --release -p mypassword \
-                --formats deb --out-dir dist
-            '
-          sudo chown -R "$(id -u):$(id -g)" dist target
-          echo "glibc requirement:"
-          objdump -T target/release/mypassword | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -1
+          if [[ "$GOOS" == "windows" ]]; then
+            go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/mypassword.exe ./cmd/mypassword
+          else
+            go build -trimpath -ldflags="-s -w" -o dist/mypassword ./cmd/mypassword
+          fi
+          cp ../LICENSE dist/LICENSE
+          cp README.md dist/README.md
 
-      - name: Portable archive (Linux)
-        working-directory: rust
-        shell: bash
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        working-directory: go
+        shell: pwsh
         run: |
-          mkdir -p dist_portable
-          cp target/release/mypassword ../LICENSE README.md THIRD-PARTY-LICENSES.md dist_portable/
-          tar -czf "dist/MyPassword-linux-x86_64-portable.tar.gz" -C dist_portable .
-          rm -rf dist_portable
+          Compress-Archive -Path dist/* -DestinationPath "$env:ARTIFACT-$env:VERSION.zip" -Force
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+
+      - name: Package (Linux/macOS)
+        if: runner.os != 'Windows'
+        working-directory: go
+        shell: bash
+        run: tar -czf "${ARTIFACT}-${VERSION}.tar.gz" -C dist .
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MyPassword-linux-x86_64
-          path: rust/dist/*
+          name: ${{ matrix.artifact }}
+          path: |
+            go/${{ matrix.artifact }}-*.zip
+            go/${{ matrix.artifact }}-*.tar.gz
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, linux]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write

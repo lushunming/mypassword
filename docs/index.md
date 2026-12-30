@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/images/logo.svg" width="128" alt="MyPassword logo">
-</p>
-
 # MyPassword
 
 MyPassword is a free, open-source, offline password manager. All data is encrypted with AES-256-GCM and stored locally — nothing is sent to the cloud.
