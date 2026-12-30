@@ -88,15 +88,9 @@ cargo packager --release -p mypassword --formats nsis,wix --out-dir dist
 
 ### GitHub Actions
 
-`.github/workflows/release.yml` 在推送 tag（如 `v0.1.0`）或手动触发时构建 Windows（NSIS + WiX）、macOS（x86_64/aarch64 的 app + dmg）和 Linux（AlmaLinux 8 容器中的 deb + AppImage），并上传各平台便携压缩包，tag 构建会创建 GitHub Release。
+`.github/workflows/release.yml` 在推送 tag（如 `v0.1.0`）或手动触发时构建 Windows（NSIS + WiX）和 Linux（AlmaLinux 8 容器中的 deb + AppImage），并上传便携压缩包，tag 构建会创建 GitHub Release。macOS 目前不参与 CI 构建，可在 Mac 上使用 `./package.sh` 本地打包，签名/公证参考 CPUI 分发文档。
 
-可选的签名密钥（在仓库 Secrets 中配置，不配置则生成未签名包）：
-
-- `APPLE_CERTIFICATE`：base64 编码的 Developer ID Application `.p12` 证书
-- `APPLE_CERTIFICATE_PASSWORD`：`.p12` 密码
-- `APPLE_SIGNING_IDENTITY`：签名身份名称（可从证书自动识别）
-- 公证：`APPLE_API_KEY`（Key ID）、`APPLE_API_ISSUER`、`APPLE_API_KEY_P8`（`.p8` 文件内容），或 `APPLE_KEYCHAIN_PROFILE`
-- Windows 签名需在 `Cargo.toml` 中配置 `certificate-thumbprint` 或 `sign-command`
+Windows 签名需在 `Cargo.toml` 中配置 `certificate-thumbprint` 或 `sign-command`。
 
 ## 已验证
 
