@@ -1,0 +1,86 @@
+[package]
+name = "mypassword"
+version = "0.1.0"
+edition = "2024"
+description = "MyPassword desktop password manager (Rust + CPUI)"
+
+# CPUI distribution guide: https://cpui.io/zh-cn/guides/distribution/
+# Packaging uses cargo-packager. Install once with:
+#   cargo install cargo-packager --locked
+# Then run `cargo packager --release -p mypassword --formats <nsis|wix|app|dmg|deb|appimage>`.
+[package.metadata.packager]
+product-name = "MyPassword"
+identifier = "org.puppylab.mypassword"
+description = "Local encrypted password manager."
+long-description = """
+MyPassword stores logins, notes and identities in a local SQLite vault encrypted with
+AES-256-GCM. It can also serve the browser extension on 127.0.0.1:27432.
+"""
+authors = ["MyPassword contributors"]
+category = "Utility"
+icons = [
+  "icons/128x128.png",
+  "icons/256x256.png",
+  "icons/512x512.png",
+  "icons/icon.png",
+  "icons/icon.icns",
+  "icons/icon.ico",
+]
+before-packaging-command = "cargo build --release -p mypassword"
+
+[package.metadata.packager.macos]
+minimum-system-version = "13.0"
+# CI sets signing-identity from the imported Developer ID certificate; locally
+# add: signing-identity = "Developer ID Application: ..."
+
+# Windows signing (optional):
+# [package.metadata.packager.windows]
+# certificate-thumbprint = "A1B2C3D4E5F6..."
+# digest-algorithm = "sha256"
+# timestamp-url = "http://timestamp.digicert.com"
+
+[package.metadata.packager.deb]
+package-name = "mypassword"
+depends = [
+  "libx11-6",
+  "libx11-xcb1",
+  "libxcb1",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+  "libwayland-client0",
+  "fontconfig",
+]
+
+[dependencies]
+cpui = "0.4.3"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Threading",
+  "Win32_Security",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+aes-gcm = "0.10"
+pbkdf2 = "0.12"
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+rand = "0.8"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+tiny_http = "0.12"
+data-encoding = "2"
+hex = "0.4"
+p256 = { version = "0.13", features = ["pkcs8"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

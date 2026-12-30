@@ -1,4 +1,4 @@
-name: Release MyPassword (Go)
+name: Release MyPassword (Rust + CPUI)
 
 on:
   push:
@@ -10,122 +10,194 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.name }}
+    name: Package ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: windows-amd64
+          - name: windows-x86_64
             os: windows-latest
-            goos: windows
-            goarch: amd64
-            cgo: "1"
-            artifact: MyPassword-windows-amd64
-          - name: linux-amd64
-            os: ubuntu-latest
-            goos: linux
-            goarch: amd64
-            cgo: "0"
-            artifact: MyPassword-linux-amd64
-          # - name: macos-amd64
-            # os: macos-26-intel
-            # goos: darwin
-            # goarch: amd64
-            # cgo: "1"
-            # artifact: MyPassword-macos-amd64
-          # - name: macos-arm64
-            # os: macos-latest
-            # goos: darwin
-            # goarch: arm64
-            # cgo: "1"
-            # artifact: MyPassword-macos-arm64
+            formats: nsis,wix
+          - name: macos-x86_64
+            os: macos-15-intel
+            formats: app,dmg
+          - name: macos-aarch64
+            os: macos-15
+            formats: app,dmg
     env:
-      CGO_ENABLED: ${{ matrix.cgo }}
-      GOOS: ${{ matrix.goos }}
-      GOARCH: ${{ matrix.goarch }}
+      # Optional macOS signing/notarization (see CPUI distribution guide).
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_KEYCHAIN_PROFILE: ${{ secrets.APPLE_KEYCHAIN_PROFILE }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
 
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          go-version-file: go/go.mod
-          check-latest: true
-          cache-dependency-path: go/go.sum
+          workspaces: rust -> target
 
-      - name: Install MinGW-w64 (Windows)
-        if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: true
-          install: mingw-w64-x86_64-gcc
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
 
-      - name: Put MinGW-w64 on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "CC=gcc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Resolve version
+      # cargo-packager reads the version from Cargo.toml. Stamp it on tag builds
+      # so installers, .app bundles and package names match the release tag.
+      - name: Stamp version from tag
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: rust
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="dev-${GITHUB_SHA::7}"
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+            rm -f Cargo.toml.bak
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Building MyPassword $VERSION"
+          echo "Packaging version $(grep '^version' Cargo.toml | head -1)"
+
+      # CI runners have no login keychain: import the base64 .p12 certificate
+      # from APPLE_CERTIFICATE into a temporary keychain.
+      - name: Import Apple signing certificate
+        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        shell: bash
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "" "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN" login.keychain-db
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Enable macOS signing identity
+        if: runner.os == 'macOS' && (env.APPLE_CERTIFICATE != '' || env.APPLE_SIGNING_IDENTITY != '')
+        working-directory: rust
+        shell: bash
+        run: |
+          IDENTITY="$APPLE_SIGNING_IDENTITY"
+          if [[ -z "$IDENTITY" ]]; then
+            IDENTITY=$(security find-identity -v -p codesigning "$RUNNER_TEMP/build.keychain-db" \
+              | sed -n 's/.*"\(Developer ID Application[^"]*\)"/\1/p' | head -n 1)
+          fi
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::warning::No Developer ID Application identity found; the app will not be signed."
+            exit 0
+          fi
+          echo "Signing identity: $IDENTITY"
+          sed -i '' "/^\[package.metadata.packager.macos\]/a\
+          signing-identity = \"$IDENTITY\"
+          " Cargo.toml
+
+      # Provide the App Store Connect API key (.p8) as secret content; write it
+      # to a file and point APPLE_API_KEY_PATH at it for notarization.
+      - name: Prepare macOS notarization key
+        if: runner.os == 'macOS' && env.APPLE_API_KEY_P8 != ''
+        shell: bash
+        run: |
+          printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
 
       - name: Test
-        working-directory: go
-        run: go test ./...
+        working-directory: rust
+        run: cargo test
 
-      - name: Build
-        working-directory: go
+      # before-packaging-command in [package.metadata.packager] builds the
+      # release executable; cargo-packager then creates the platform packages.
+      - name: Package
+        working-directory: rust
         shell: bash
         run: |
           mkdir -p dist
-          if [[ "$GOOS" == "windows" ]]; then
-            go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/mypassword.exe ./cmd/mypassword
-          else
-            go build -trimpath -ldflags="-s -w" -o dist/mypassword ./cmd/mypassword
-          fi
-          cp ../LICENSE dist/LICENSE
-          cp README.md dist/README.md
+          cargo packager --release -p mypassword \
+            --formats "${{ matrix.formats }}" --out-dir dist
 
-      - name: Package (Windows)
+      - name: Portable archive (Windows)
         if: runner.os == 'Windows'
-        working-directory: go
+        working-directory: rust
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/* -DestinationPath "$env:ARTIFACT-$env:VERSION.zip" -Force
-        env:
-          ARTIFACT: ${{ matrix.artifact }}
+          Compress-Archive -Path target/release/mypassword.exe, ../LICENSE, `
+            README.md, THIRD-PARTY-LICENSES.md `
+            -DestinationPath "dist/MyPassword-${{ matrix.name }}-portable.zip" -Force
 
-      - name: Package (Linux/macOS)
-        if: runner.os != 'Windows'
-        working-directory: go
+      - name: Portable archive (macOS)
+        if: runner.os == 'macOS'
+        working-directory: rust
         shell: bash
-        run: tar -czf "${ARTIFACT}-${VERSION}.tar.gz" -C dist .
-        env:
-          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          mkdir -p dist_portable
+          cp target/release/mypassword ../LICENSE README.md THIRD-PARTY-LICENSES.md dist_portable/
+          tar -czf "dist/MyPassword-${{ matrix.name }}-portable.tar.gz" -C dist_portable .
+          rm -rf dist_portable
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            go/${{ matrix.artifact }}-*.zip
-            go/${{ matrix.artifact }}-*.tar.gz
+          name: MyPassword-${{ matrix.name }}
+          path: rust/dist/*
+          if-no-files-found: error
+
+  linux:
+    name: Package linux-x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # CPUI supports glibc 2.28 (CPUI distribution guide). Build inside
+      # AlmaLinux 8 so the deb/AppImage does not require a newer glibc.
+      - name: Package inside AlmaLinux 8 container
+        working-directory: rust
+        shell: bash
+        run: |
+          mkdir -p dist
+          docker run --rm \
+            -v "$PWD/..:/src" -w /src/rust \
+            -e CARGO_TERM_COLOR=always \
+            almalinux:8 bash -euxo pipefail -c '
+              dnf install -y --setopt=install_weak_deps=False \
+                gcc gcc-c++ make curl perl binutils file pkgconf-pkg-config \
+                openssl-devel libX11 libX11-xcb libxcb libxkbcommon \
+                libxkbcommon-x11 libwayland-client fontconfig fuse-libs
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal
+              source "$HOME/.cargo/env"
+              cargo install cargo-packager --locked
+              cargo test
+              cargo packager --release -p mypassword \
+                --formats deb,appimage --out-dir dist
+            '
+          sudo chown -R "$(id -u):$(id -g)" dist target
+          echo "glibc requirement:"
+          objdump -T target/release/mypassword | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -1
+
+      - name: Portable archive (Linux)
+        working-directory: rust
+        shell: bash
+        run: |
+          mkdir -p dist_portable
+          cp target/release/mypassword ../LICENSE README.md THIRD-PARTY-LICENSES.md dist_portable/
+          tar -czf "dist/MyPassword-linux-x86_64-portable.tar.gz" -C dist_portable .
+          rm -rf dist_portable
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyPassword-linux-x86_64
+          path: rust/dist/*
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [build, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
